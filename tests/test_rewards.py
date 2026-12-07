@@ -14,7 +14,7 @@ import pytest
 
 from toolforge.executor import EpisodeResult, ScriptedPolicy
 from toolforge.rewards import RewardConfig, RewardConfigError, compute_reward
-from toolforge.verifier import VerificationResult, verify_episode
+from toolforge.verifier import CheckResult, VerificationResult, verify_episode
 
 from conftest import make_calendar_task
 
@@ -30,8 +30,9 @@ def ep(termination="final_answer", tool_calls=0, invalid=0, parse_errors=0, turn
                          trace=[object()] * turns)
 
 
-def verdict(success, categories=()):
-    return VerificationResult(task_id="t", success=success, failure_categories=list(categories))
+def verdict(success, categories=(), checks=(), forbidden_changes=()):
+    return VerificationResult(task_id="t", success=success, failure_categories=list(categories),
+                              checks=list(checks), forbidden_changes=list(forbidden_changes))
 
 
 class TestComponents:
@@ -46,6 +47,42 @@ class TestComponents:
         r = compute_reward(ep(tool_calls=0), verdict(False), RewardConfig(), max_steps=8)
         assert r.total == pytest.approx(0.0)
         assert r.components["task_success"] == 0.0
+
+    def test_partial_progress_scales_with_passed_verifier_checks(self):
+        checks = [
+            CheckResult("field_equals", {}, True, "", ""),
+            CheckResult("field_equals", {}, True, "", ""),
+            CheckResult("field_equals", {}, False, "", "state_check_failed"),
+            CheckResult("field_equals", {}, False, "", "state_check_failed"),
+        ]
+        r = compute_reward(ep(), verdict(False, checks=checks),
+                           RewardConfig(partial_progress_reward=0.1), max_steps=8)
+        no_progress = compute_reward(
+            ep(), verdict(False, checks=[CheckResult("field_equals", {}, False, "", "")] * 4),
+            RewardConfig(partial_progress_reward=0.1), max_steps=8)
+        assert r.components["partial_progress"] == pytest.approx(0.05)
+        assert r.total == pytest.approx(0.05)
+        assert r.total > no_progress.total
+
+    def test_partial_progress_not_awarded_for_forbidden_changes_or_no_checks(self):
+        checks = [CheckResult("field_equals", {}, True, "", "")]
+        cfg = RewardConfig(partial_progress_reward=0.1)
+        forbidden = compute_reward(
+            ep(), verdict(False, checks=checks, forbidden_changes=["calendar.events[0]"]),
+            cfg, max_steps=8)
+        no_checks = compute_reward(ep(), verdict(False), cfg, max_steps=8)
+        assert "partial_progress" not in forbidden.components
+        assert "partial_progress" not in no_checks.components
+
+    def test_success_and_clarification_do_not_get_partial_bonus(self):
+        checks = [CheckResult("field_equals", {}, True, "", "")]
+        cfg = RewardConfig(partial_progress_reward=0.1)
+        success = compute_reward(ep(), verdict(True, checks=checks), cfg, max_steps=8)
+        clarification = compute_reward(ep(termination="clarify"), verdict(True),
+                                      cfg, max_steps=8)
+        assert "partial_progress" not in success.components
+        assert clarification.components["task_success"] == 1.0
+        assert "partial_progress" not in clarification.components
 
     def test_success_beats_lie(self):
         cfg = RewardConfig()
@@ -122,6 +159,10 @@ class TestConfigValidation:
     def test_format_bonus_capped_at_10_percent(self):
         with pytest.raises(RewardConfigError, match="format_bonus"):
             RewardConfig(format_bonus=0.2).validate(max_steps=8)
+
+    def test_partial_progress_bonus_capped_at_10_percent(self):
+        with pytest.raises(RewardConfigError, match="partial_progress_reward"):
+            RewardConfig(partial_progress_reward=0.2).validate(max_steps=8)
 
     def test_positive_penalties_rejected(self):
         with pytest.raises(RewardConfigError):

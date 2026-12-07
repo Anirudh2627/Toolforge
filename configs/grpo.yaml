@@ -13,7 +13,7 @@ task_limit: null
 # --- rollouts (GPU generates; environments/verifier run on CPU) ---
 num_generations: 6               # G: episodes sampled per task (group size)
 rollout_batch_size: 2            # tasks per GRPO iteration
-max_new_tokens: 256              # per turn — actions are short JSON
+max_new_tokens: 128              # per turn — actions are short JSON
 temperature: 1.0
 top_p: 0.95
 max_seq_len: 1536                # episodes longer than this are dropped (counted)
@@ -69,4 +69,5 @@ reward:
   loop_guard_penalty: -0.1
   wrong_clarification_penalty: -0.1
   policy_error_penalty: -0.2
-  format_bonus: 0.0              # stays OFF: verified success is the only signal
+  format_bonus: 0.0
+  partial_progress_reward: 0.1   # bounded credit from passed verifier checks

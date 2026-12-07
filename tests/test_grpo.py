@@ -95,7 +95,10 @@ class TestSettings:
         from pathlib import Path
         repo_cfg = Path(__file__).resolve().parents[1] / "configs" / "grpo.yaml"
         s = load_grpo_settings(repo_cfg)
-        assert s.num_generations == 6 and s.beta_kl == 0.02 and s.reward.format_bonus == 0.0
+        assert (s.num_generations == 6 and s.beta_kl == 0.02
+                and s.reward.format_bonus == 0.0
+                and s.reward.partial_progress_reward == 0.1
+                and s.max_new_tokens == 128)
 
 
 class TestEpisodeMessages:
@@ -251,22 +254,37 @@ class TestBuildSamples:
             assert s.supervised_positions == expected_positions
 
     def test_zero_variance_group_skipped(self, executor, small_calendar_fixture):
+        from test_sft_data import TinyTokenizer
+
         settings = GrpoSettings(num_generations=2, beta_kl=0.0)
-        trainer, _, _ = _injected_trainer(settings)
+        trainer = GrpoTrainer(settings)
+        trainer._tokenizer = TinyTokenizer()
         task = make_calendar_task(fixture=small_calendar_fixture)
         eps = [executor.run(task, ScriptedPolicy([CREATE, FINAL_OK])) for _ in range(2)]
+        eps[0].invalid_call_count = 1
         vs = [verify_episode(task, e) for e in eps]
         samples, stats = trainer.build_samples(task, eps, vs, [1.0, 1.0])
         assert samples == [] and stats.dropped_zero_variance == 2
+        assert stats.invalid_call_total == sum(e.invalid_call_count for e in eps)
+        assert stats.tool_call_total == sum(e.tool_call_count for e in eps)
+        assert stats.turns_total == sum(len(e.trace) for e in eps)
+        assert stats.tokenized_sequences == 2
+        assert stats.max_sequence_tokens >= stats.mean_sequence_tokens
 
     def test_too_long_dropped(self, executor, small_calendar_fixture):
+        from test_sft_data import TinyTokenizer
+
         settings = GrpoSettings(num_generations=2, beta_kl=0.0, max_seq_len=5)
-        trainer, _, _ = _injected_trainer(settings)
+        trainer = GrpoTrainer(settings)
+        trainer._tokenizer = TinyTokenizer()
         task = make_calendar_task(fixture=small_calendar_fixture)
         ep = executor.run(task, ScriptedPolicy([CREATE, FINAL_OK]))
         samples, stats = trainer.build_samples(task, [ep, ep],
                                                [verify_episode(task, ep)] * 2, [1.0, 0.0])
         assert samples == [] and stats.dropped_too_long == 2
+        assert stats.tokenized_sequences == 2
+        assert stats.max_sequence_tokens > settings.max_seq_len
+        assert stats.to_dict()["mean_sequence_tokens"] == stats.mean_sequence_tokens
 
 
 @requires_torch

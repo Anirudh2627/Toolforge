@@ -5,16 +5,18 @@ Design rules (mirrors the project's anti-reward-hacking requirements):
 - The dominant term is **verified task success** from
   :func:`toolforge.verifier.verify_episode` — i.e. actual final environment
   state, never the model's textual claims. A failed episode that *says* it
-  succeeded earns the failure reward (0 by default).
+  succeeded earns the failure reward (0 by default). Failed episodes may earn
+  bounded partial credit only for passed verifier checks, never for forbidden
+  state changes.
 - All shaping terms are non-positive penalties (invalid calls, executed-call
   cost, step-limit / loop-guard / wrong-clarification / policy-error), plus an
-  optional ``format_bonus`` that defaults to **zero** and is config-capped at
-  10% of the success reward.
+  optional ``format_bonus`` and ``partial_progress_reward`` that default to
+  **zero** and are each config-capped at 10% of the success reward.
 - :meth:`RewardConfig.validate` enforces *reward dominance*: the worst possible
   successful episode (every turn penalized across the full step budget) must
-  still outscore the best possible failed episode (no penalties, format bonus
-  collected). If a proposed config violates this, it is rejected at startup
-  rather than discovered after a training run.
+  still outscore the best possible failed episode (no penalties, format and
+  partial-progress bonuses collected). If a proposed config violates this, it
+  is rejected at startup rather than discovered after a training run.
 - Every component is returned in :class:`RewardBreakdown` for logging; GRPO
   consumes ``breakdown.total`` and the harness logs the components.
 
@@ -50,6 +52,7 @@ class RewardConfig:
     wrong_clarification_penalty: float = -0.10  # clarify-when-acting or act-when-clarifying
     policy_error_penalty: float = -0.20     # crashed/unparseable policy turn stream
     format_bonus: float = 0.0               # OFF by default; capped at 10% of success_reward
+    partial_progress_reward: float = 0.0    # verifier check credit; capped at 10% of success_reward
 
     def validate(self, max_steps: int) -> None:
         """Reject configs where shaping can outweigh task correctness."""
@@ -67,10 +70,16 @@ class RewardConfig:
             raise RewardConfigError(
                 f"format_bonus {self.format_bonus} exceeds 10% of success_reward "
                 f"({self.success_reward}); formatting must never outweigh task execution")
+        if self.partial_progress_reward < 0:
+            raise RewardConfigError("partial_progress_reward must be >= 0")
+        if self.partial_progress_reward > 0.1 * self.success_reward:
+            raise RewardConfigError(
+                f"partial_progress_reward {self.partial_progress_reward} exceeds 10% of "
+                f"success_reward ({self.success_reward})")
         # Dominance: worst successful episode > best failed episode.
         worst_per_turn = min(self.invalid_call_penalty, self.tool_call_penalty)
         worst_success = self.success_reward + max_steps * worst_per_turn
-        best_failure = (self.failure_reward + self.format_bonus
+        best_failure = (self.failure_reward + self.format_bonus + self.partial_progress_reward
                         + max(0.0, self.wrong_clarification_penalty))
         if worst_success <= best_failure:
             raise RewardConfigError(
@@ -120,6 +129,13 @@ def compute_reward(episode: EpisodeResult, verdict: VerificationResult,
 
     if cfg.format_bonus and episode.parse_error_count == 0 and episode.trace:
         components["format"] = cfg.format_bonus
+
+    if (cfg.partial_progress_reward and not verdict.success
+            and not verdict.forbidden_changes and verdict.checks):
+        passed_checks = sum(check.passed for check in verdict.checks)
+        if passed_checks:
+            components["partial_progress"] = (
+                cfg.partial_progress_reward * passed_checks / len(verdict.checks))
 
     total = sum(components.values())
     return RewardBreakdown(total=total, components=components, success=verdict.success)

@@ -402,6 +402,9 @@ python scripts/export_model.py --adapter outputs/checkpoints/sft/adapter-final \
 verified success (+1.0) dominates; invalid calls, executed-call cost,
 step-limit, loop-guard, wrong-clarification, and policy-error are non-positive
 penalties; `format_bonus` defaults to 0 and is capped at 10% of success.
+`partial_progress_reward` is also off by default; the GRPO config enables a
+0.1 maximum bonus proportional to passed verifier checks on failed episodes,
+and withholds it whenever the verifier detects forbidden state changes.
 `RewardConfig.validate(max_steps)` **rejects configurations where the worst
 successful episode could score below the best failed episode** — dominance is
 enforced at startup, not hoped for. Every component is returned for logging.
@@ -454,6 +457,9 @@ SFT, and evaluation. **Therefore GRPO is implemented directly**
 - Resumable at iteration boundaries (adapter + optimizer + RNG + history),
   because Colab sessions die; checkpoints pruned to `save_total_limit`.
 - Split hygiene: `GrpoSettings.validate()` refuses `split="test"`.
+- Rollout stats log mean and maximum tokenized episode lengths (including
+  over-limit sequences); the current generation cap is 128 tokens per turn
+  while the 1,536-token episode limit remains unchanged.
 
 ### Commands
 

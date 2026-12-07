@@ -100,7 +100,7 @@ class GrpoSettings:
     # rollouts
     num_generations: int = 6                 # G (group size)
     rollout_batch_size: int = 2              # tasks per iteration
-    max_new_tokens: int = 256                # per turn; actions are short JSON
+    max_new_tokens: int = 128                # per turn; actions are short JSON
     temperature: float = 1.0
     top_p: float = 0.95
     max_seq_len: int = 1536
@@ -240,6 +240,9 @@ class RolloutBatchStats:
     invalid_call_total: int = 0
     tool_call_total: int = 0
     turns_total: int = 0
+    tokenized_sequences: int = 0
+    sequence_tokens_total: int = 0
+    max_sequence_tokens: int = 0
 
     @property
     def reward_mean(self) -> float:
@@ -252,14 +255,23 @@ class RolloutBatchStats:
         var = max(self.reward_sumsq / self.rollouts - self.reward_mean ** 2, 0.0)
         return math.sqrt(var)
 
+    @property
+    def mean_sequence_tokens(self) -> float:
+        return (self.sequence_tokens_total / self.tokenized_sequences
+                if self.tokenized_sequences else 0.0)
+
     def merge(self, other: "RolloutBatchStats") -> None:
         for f in dataclasses.fields(self):
-            setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
+            if f.name == "max_sequence_tokens":
+                setattr(self, f.name, max(getattr(self, f.name), getattr(other, f.name)))
+            else:
+                setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
 
     def to_dict(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
         out["reward_mean"] = round(self.reward_mean, 6)
         out["reward_std"] = round(self.reward_std, 6)
+        out["mean_sequence_tokens"] = round(self.mean_sequence_tokens, 2)
         return out
 
 
@@ -461,32 +473,45 @@ class GrpoTrainer:
         stats.successes = sum(1 for v in verdicts if v.success)
         stats.reward_sum = sum(rewards)
         stats.reward_sumsq = sum(r * r for r in rewards)
+        stats.invalid_call_total = sum(ep.invalid_call_count for ep in episodes)
+        stats.tool_call_total = sum(ep.tool_call_count for ep in episodes)
+        stats.turns_total = sum(len(ep.trace) for ep in episodes)
         advantages = group_advantages(rewards, scale=s.scale_rewards)
-        if s.skip_zero_variance and stats.reward_std <= 1e-9:
-            stats.dropped_zero_variance = len(episodes)
-            return [], stats
 
-        samples: list[RolloutSample] = []
+        tokenized: list[tuple[int, Any, Any, float, float, dict[str, list[int]],
+                              list[int]]] = []
         for g, (episode, verdict, reward_total, adv) in enumerate(
                 zip(episodes, verdicts, rewards, advantages)):
-            stats.invalid_call_total += episode.invalid_call_count
-            stats.tool_call_total += episode.tool_call_count
-            stats.turns_total += len(episode.trace)
             messages = episode_training_messages(
                 task, episode, compact_catalog=s.compact_catalog)
             if messages is None:
                 stats.dropped_policy_error += 1
                 continue
             tok = tokenize_sft_messages(
-                messages, self._tokenizer, max_seq_len=s.max_seq_len,
+                messages, self._tokenizer, max_seq_len=None,
                 chat_template_kwargs={"enable_thinking": s.enable_thinking})
             if tok is None:
+                stats.dropped_too_long += 1
+                continue
+            sequence_tokens = len(tok["input_ids"])
+            stats.tokenized_sequences += 1
+            stats.sequence_tokens_total += sequence_tokens
+            stats.max_sequence_tokens = max(stats.max_sequence_tokens, sequence_tokens)
+            if sequence_tokens > s.max_seq_len:
                 stats.dropped_too_long += 1
                 continue
             positions = [i for i, l in enumerate(tok["labels"]) if l != IGNORE_INDEX and i > 0]
             if not positions:
                 stats.dropped_too_long += 1
                 continue
+            tokenized.append((g, episode, verdict, reward_total, adv, tok, positions))
+
+        if s.skip_zero_variance and stats.reward_std <= 1e-9:
+            stats.dropped_zero_variance = len(episodes)
+            return [], stats
+
+        samples: list[RolloutSample] = []
+        for g, episode, verdict, reward_total, adv, tok, positions in tokenized:
             ids = torch.tensor([tok["input_ids"]])
             with torch.no_grad():
                 old_lp = token_logprobs_at(self._model, ids, positions).detach().cpu().tolist()
@@ -756,10 +781,11 @@ class GrpoTrainer:
                 self._append_history(record)
                 logger.info(
                     "iter %d | reward mean %.3f std %.3f | success %d/%d | invalid %d | "
-                    "kept %d/%d | loss %s%s%s",
+                    "kept %d/%d | tokens avg/max %.1f/%d | loss %s%s%s",
                     iteration, iter_stats.reward_mean, iter_stats.reward_std,
                     iter_stats.successes, iter_stats.rollouts, iter_stats.invalid_call_total,
-                    iter_stats.kept, iter_stats.rollouts,
+                    iter_stats.kept, iter_stats.rollouts, iter_stats.mean_sequence_tokens,
+                    iter_stats.max_sequence_tokens,
                     f"{train_metrics.get('loss', 0):.4f}" if train_metrics.get("loss") is not None else "n/a",
                     f" | EVAL success {ev['success_rate']:.3f}" if ev else "",
                     " | DIVERGENCE WARNING" if record.get("divergence_warning") else "")
