@@ -387,6 +387,10 @@ def parse_action(text: str) -> Action | ParseFailure:
             return ParseFailure("missing_field", "tool_call requires field 'tool'", text)
         if not isinstance(tool, str):
             return ParseFailure("field_type_error", f"'tool' must be a string, got {type(tool).__name__}", text)
+        # Normalize empty function-call suffix emitted from compact tool catalogs.
+        # Example: sql.list_tables() -> sql.list_tables
+        if tool.endswith("()"):
+            tool = tool[:-2]
         if not _TOOL_NAME_RE.match(tool):
             return ParseFailure("tool_name_format",
                                 f"tool name {tool!r} must look like 'family.tool'", text)

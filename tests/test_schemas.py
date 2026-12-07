@@ -171,6 +171,11 @@ class TestParseAction:
         action = parse_action('{"action": "tool_call", "tool": "sql.list_tables"}')
         assert isinstance(action, Action) and action.arguments == {}
 
+    def test_tool_call_strips_empty_function_suffix(self):
+        action = parse_action('{"action": "tool_call", "tool": "sql.list_tables()"}')
+        assert isinstance(action, Action)
+        assert action.tool == "sql.list_tables"
+
     def test_clarify_and_final(self):
         c = parse_action('{"action": "clarify", "question": "Which day?"}')
         assert isinstance(c, Action) and c.kind is ActionKind.CLARIFY
