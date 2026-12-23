@@ -7,7 +7,7 @@ Measurement rules (research integrity):
   (``env_seconds``) are reported separately; wall time is their sum.
 - Median and p95 are reported whenever the sample size supports them (n is
   always included so readers can judge).
-- Peak GPU memory is reported only when torch+CUDA are actually in use.
+- Accelerator memory is reported when the active PyTorch CUDA/XPU backend exposes counters.
 - Cost per 1,000 tasks is computed ONLY from measured wall time and an
   explicitly supplied hourly rate, and is labeled as an estimate with its
   basis and hardware string. No default rates, no invented numbers.
@@ -19,6 +19,12 @@ import time
 from typing import Any
 
 from toolforge import get_logger
+from toolforge.device import (
+    DeviceError,
+    accelerator_memory_stats,
+    reset_peak_memory_stats,
+    resolve_device,
+)
 from toolforge.evaluation import PolicyFactory, make_context_stub
 from toolforge.executor import Executor
 from toolforge.metrics import latency_summary, percentile
@@ -28,15 +34,14 @@ from toolforge.verifier import verify_episode
 logger = get_logger("benchmarking")
 
 
-def gpu_peak_memory_bytes() -> int | None:
-    """Peak allocated CUDA bytes for this process, or None when unavailable."""
+def gpu_peak_memory_bytes(device: str | None = None) -> int | None:
+    """Peak allocated accelerator bytes for compatibility with existing reports."""
     try:
-        import torch
-        if torch.cuda.is_available() and torch.cuda.is_initialized():
-            return int(torch.cuda.max_memory_allocated())
-    except ImportError:
-        pass
-    return None
+        stats = accelerator_memory_stats(device)
+    except DeviceError:
+        return None
+    return int(stats["peak_allocated_bytes"]) if stats and \
+        "peak_allocated_bytes" in stats else None
 
 
 def warmup(policy: Any, task: Task, executor: Executor, turns: int = 3) -> float:
@@ -61,6 +66,11 @@ def benchmark_run(tasks: list[Task], executor: Executor, policy_factory: PolicyF
     if not tasks:
         raise ValueError("benchmark_run requires at least one task")
     policy = policy_factory(0, sampling_seed)
+    resolved_device = None
+    device_request = getattr(policy, "device_request", None)
+    if device_request is not None:
+        resolved_device = resolve_device(device_request)
+        reset_peak_memory_stats(resolved_device)
 
     result: dict[str, Any] = {
         "policy_id": getattr(policy, "policy_id", type(policy).__name__),
@@ -145,7 +155,14 @@ def benchmark_run(tasks: list[Task], executor: Executor, policy_factory: PolicyF
         "tool_calls_per_task_mean": sum(e["tool_call_count"] for e in eps) / len(eps),
         "final_output_chars_p95": percentile([e["final_output_chars"] for e in eps], 0.95),
     }
-    result["gpu_peak_memory_bytes"] = gpu_peak_memory_bytes()
+    try:
+        memory = accelerator_memory_stats(resolved_device) if resolved_device else None
+    except DeviceError:
+        memory = None
+    result["accelerator_memory"] = memory
+    result["gpu_peak_memory_bytes"] = (
+        int(memory["peak_allocated_bytes"])
+        if memory and "peak_allocated_bytes" in memory else None)
 
     # Cost: only from measured wall time + an explicitly supplied hourly rate.
     if gpu_cost_per_hour is not None:
@@ -187,8 +204,9 @@ def format_benchmark_report(bench: dict[str, Any]) -> str:
         f"{bench['episode_latency']['env_seconds']['median']:.4f}s",
         f"throughput: {bench['throughput']['tasks_per_second']:.3f} tasks/s "
         f"({bench['throughput']['successful_tasks_per_second']:.3f} successful/s)",
-        f"peak GPU memory: {bench['gpu_peak_memory_bytes']} bytes"
-        if bench["gpu_peak_memory_bytes"] is not None else "peak GPU memory: unavailable (no CUDA)",
+        f"peak accelerator memory: {bench['gpu_peak_memory_bytes']} bytes"
+        if bench["gpu_peak_memory_bytes"] is not None
+        else "peak accelerator memory: unavailable (CPU or unsupported backend)",
     ]
     cost = bench["cost_estimate_per_1000_tasks"]
     if cost["usd"] is not None:

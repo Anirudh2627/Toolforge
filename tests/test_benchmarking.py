@@ -80,4 +80,4 @@ class TestBenchmarkRun:
         assert "time-to-first-token: not measured" in text
 
     def test_gpu_memory_helper_cpu(self):
-        assert gpu_peak_memory_bytes() is None
+        assert gpu_peak_memory_bytes("cpu") is None
