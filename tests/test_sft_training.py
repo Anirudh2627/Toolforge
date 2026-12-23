@@ -54,6 +54,16 @@ class TestSettings:
         with pytest.raises(ConfigError, match="modle_id"):
             load_sft_settings(bad)
 
+    def test_latest_resume_checkpoint_ignores_incomplete_write(self, tmp_path):
+        complete = tmp_path / "checkpoint-2"
+        complete.mkdir()
+        for name in ("adapter_model.safetensors", "trainer_state.json", "optimizer.pt"):
+            (complete / name).write_bytes(b"ok")
+        incomplete = tmp_path / "checkpoint-4"
+        incomplete.mkdir()
+        (incomplete / "adapter_model.safetensors").write_bytes(b"partial")
+        assert find_latest_checkpoint(tmp_path) == complete
+
     def test_ta_kwargs_valid_for_installed_transformers(self, tmp_path):
         from transformers import TrainingArguments
         settings = dataclasses.replace(SftSettings(output_dir=str(tmp_path)), precision="fp32")

@@ -66,7 +66,9 @@ def find_latest_checkpoint(output_dir: str | Path) -> Path | None:
         if not m or not child.is_dir():
             continue
         has_weights = any(child.glob("adapter_model.*")) or any(child.glob("model.safetensors*"))
-        if has_weights and (best is None or int(m.group(1)) > best[0]):
+        has_training_state = ((child / "trainer_state.json").is_file()
+                              and any(child.glob("optimizer.*")))
+        if has_weights and has_training_state and (best is None or int(m.group(1)) > best[0]):
             best = (int(m.group(1)), child)
     return best[1] if best else None
 
