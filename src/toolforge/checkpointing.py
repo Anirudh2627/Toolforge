@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,19 @@ def data_fingerprint(path: str | Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()[:16]
+
+
+def ensure_disk_space(path: str | Path, required_bytes: int, *,
+                      reserve_bytes: int = 64 << 20) -> None:
+    """Fail before a checkpoint write when free space is below its estimate."""
+    directory = Path(path)
+    directory.mkdir(parents=True, exist_ok=True)
+    free_bytes = shutil.disk_usage(directory).free
+    needed = max(0, required_bytes) + max(0, reserve_bytes)
+    if free_bytes < needed:
+        raise CheckpointError(
+            f"Insufficient disk space in {directory}: need about {needed:,} bytes "
+            f"including reserve, have {free_bytes:,}.")
 
 
 def save_json_atomic(path: str | Path, data: Any) -> None:
@@ -96,7 +110,7 @@ def save_run_metadata(out_dir: str | Path, metadata: dict[str, Any]) -> Path:
 
 
 def export_merged_model(adapter_dir: str | Path, base_model_id: str, out_dir: str | Path,
-                        dtype: str = "auto") -> Path:
+                        dtype: str = "auto", device: str = "auto") -> Path:
     """Merge a PEFT adapter into its base model and save a standalone copy.
 
     Licensing note: the merged artifact contains base-model weights; its
@@ -108,24 +122,32 @@ def export_merged_model(adapter_dir: str | Path, base_model_id: str, out_dir: st
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as exc:
         raise CheckpointError(f"Merging requires torch/transformers/peft: {exc}") from exc
+    from toolforge.device import resolve_device, resolve_precision, verify_model_device
+    from toolforge.sft import _model_dtype_kwarg_name
 
     adapter_dir, out_dir = Path(adapter_dir), Path(out_dir)
     if not (adapter_dir / "adapter_config.json").exists():
         raise CheckpointError(f"{adapter_dir} does not look like a PEFT adapter directory")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    torch_dtype = {"auto": "auto", "float16": torch.float16, "bfloat16": torch.bfloat16,
-                   "float32": torch.float32}.get(dtype, "auto")
-    logger.info("Merging adapter %s into %s on %s", adapter_dir, base_model_id, device)
-    base = AutoModelForCausalLM.from_pretrained(base_model_id, dtype=torch_dtype)
+    resolved_device = resolve_device(device)
+    precision = resolve_precision(dtype, resolved_device)
+    torch_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16,
+                   "fp32": torch.float32}[precision]
+    logger.info("Merging adapter %s into %s on %s", adapter_dir, base_model_id,
+                resolved_device)
+    base = AutoModelForCausalLM.from_pretrained(
+        base_model_id, **{_model_dtype_kwarg_name(): torch_dtype})
     model = PeftModel.from_pretrained(base, str(adapter_dir))
-    merged = model.merge_and_unload()
+    merged = model.merge_and_unload().to(resolved_device)
+    verify_model_device(merged, resolved_device)
     out_dir.mkdir(parents=True, exist_ok=True)
+    model_bytes = sum(p.numel() * p.element_size() for p in merged.parameters())
+    ensure_disk_space(out_dir, model_bytes)
     merged.save_pretrained(str(out_dir))
     AutoTokenizer.from_pretrained(base_model_id).save_pretrained(str(out_dir))
     save_json_atomic(out_dir / "merge_info.json", {
         "base_model_id": base_model_id, "adapter_dir": str(adapter_dir),
         "adapter_fingerprint": data_fingerprint(adapter_dir / "adapter_config.json"),
-        "versions": library_versions(), "dtype": dtype,
+        "versions": library_versions(), "dtype": precision, "device": resolved_device,
     })
     logger.info("Merged model saved to %s", out_dir)
     return out_dir

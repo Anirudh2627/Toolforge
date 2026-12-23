@@ -17,6 +17,10 @@ transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
 
 from toolforge.checkpointing import find_latest_checkpoint, library_versions  # noqa: E402
+from toolforge.checkpointing import (
+    CheckpointError,
+    ensure_disk_space,
+)  # noqa: E402
 from toolforge.config import ConfigError  # noqa: E402
 from toolforge.sft import (  # noqa: E402
     SftSettings,
@@ -63,6 +67,14 @@ class TestSettings:
         incomplete.mkdir()
         (incomplete / "adapter_model.safetensors").write_bytes(b"partial")
         assert find_latest_checkpoint(tmp_path) == complete
+
+    def test_checkpoint_disk_guard_fails_before_write(self, tmp_path, monkeypatch):
+        import toolforge.checkpointing as checkpointing
+
+        monkeypatch.setattr(checkpointing.shutil, "disk_usage",
+                            lambda path: type("Usage", (), {"free": 1})())
+        with pytest.raises(CheckpointError, match="Insufficient disk space"):
+            ensure_disk_space(tmp_path, required_bytes=2, reserve_bytes=0)
 
     def test_ta_kwargs_valid_for_installed_transformers(self, tmp_path):
         from transformers import TrainingArguments

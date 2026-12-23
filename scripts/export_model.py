@@ -30,8 +30,10 @@ def main() -> int:
     p.add_argument("--base-model", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--dtype", default="auto", choices=["auto", "float16", "bfloat16", "float32"])
+    p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "xpu"])
     args = p.parse_args()
-    out = export_merged_model(args.adapter, args.base_model, args.out, dtype=args.dtype)
+    out = export_merged_model(args.adapter, args.base_model, args.out, dtype=args.dtype,
+                              device=args.device)
     print(f"Merged model exported to {out}")
     print("Reminder: redistribution of the merged weights follows the BASE MODEL's license.")
     return 0
