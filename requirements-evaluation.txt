@@ -1,0 +1,8 @@
+# Hugging Face model loading/inference dependencies. PEFT (for adapters) may
+# bring PyTorch and Accelerate in transitively; this file does not select a
+# backend-specific PyTorch build.
+-r requirements.txt
+transformers>=4.51.0,<6.0
+peft>=0.15.0
+safetensors>=0.4.5
+sentencepiece>=0.2.0

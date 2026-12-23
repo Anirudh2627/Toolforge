@@ -10,23 +10,21 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 # Core package is intentionally stdlib + PyYAML so the environment, executor,
-# verifier and benchmark run anywhere (including CPU-only CI and Colab).
-# The training stack (torch/transformers/peft/trl) is added in Phase 3 as an
-# extra with pinned, mutually compatible versions.
+# verifier and benchmark run on CPU-only installations.
 dependencies = ["PyYAML>=6.0,<7"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4"]
-# Model-backed evaluation/inference. Lower bounds only: Qwen3 support requires
-# transformers>=4.51.0. Mutually compatible PINNED versions (torch/transformers/
-# peft/trl/bitsandbytes) are finalized in Phase 3 (requirements-train.txt) after
-# checking against the actual Colab T4 stack — pinning blind would be guesswork.
+# Hugging Face model loading. PEFT and Accelerate may pull PyTorch transitively;
+# install the backend-specific build first and verify it after installing extras.
 hf = [
-    "torch>=2.2",
-    "transformers>=4.51.0",
+    "transformers>=4.51.0,<6.0",
     "peft>=0.15",
-    "accelerate>=0.30",
+    "safetensors>=0.4.5",
+    "sentencepiece>=0.2.0",
 ]
+training = ["numpy>=2.0", "accelerate>=0.30"]
+cuda = ["bitsandbytes>=0.43.0; platform_system == 'Linux'"]
 # Optional MCP adapter (core never imports it).
 mcp = ["mcp>=2.0"]
 # Ablation plots and reports (Phase 5).

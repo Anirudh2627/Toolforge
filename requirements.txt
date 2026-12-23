@@ -1,3 +1,3 @@
-# Core (CPU-only) requirements: environments, executor, verifier, benchmark.
-# Phase 3 adds requirements-train.txt with pinned torch/transformers/peft/trl.
+# Core dependencies only. This file does not directly install PyTorch;
+# Hugging Face manifests may install it transitively through PEFT/Accelerate.
 PyYAML>=6.0,<7

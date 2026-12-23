@@ -1,0 +1,5 @@
+# Optional CUDA quantization dependency; only required when --use-4bit is used.
+# PyTorch can also be required transitively; install the CUDA build first and
+# verify it after installing these requirements.
+-r requirements-train.txt
+bitsandbytes>=0.43.0 ; platform_system == "Linux"

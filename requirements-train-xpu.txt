@@ -1,0 +1,3 @@
+# Intel XPU training stack. PEFT/Accelerate may require PyTorch transitively;
+# install the XPU build first, then verify it after installing these requirements.
+-r requirements-train.txt
