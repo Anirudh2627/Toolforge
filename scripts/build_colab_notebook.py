@@ -148,11 +148,12 @@ elif not (REPO_DIR / "pyproject.toml").exists():
 sh("ls", cwd=REPO_DIR)''')
 
 md("""
-## 3. Install pinned dependencies
+## 3. Install shared training dependencies
 
-Colab ships CUDA torch — we keep it and install the rest from `requirements-train.txt`
-(pinned set verified together; see `scripts/check_train_env.py`). The compatibility probe
-at the end must pass **before** any GPU work.
+Colab ships CUDA torch. Install the shared dependencies from `requirements-train.txt`;
+PEFT/Accelerate may require torch transitively, so verify the installed torch build
+afterward. The compatibility probe at the end must pass **before** any GPU work.
+For CUDA 4-bit quantization only, also install `requirements-train-cuda.txt`.
 """)
 
 code('''sh("python -c \\"import torch; print(torch.__version__)\\"")

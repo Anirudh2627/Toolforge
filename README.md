@@ -89,7 +89,8 @@ ToolForge/
 ├── configs/grpo.yaml            # GRPO settings incl. reward components (strict validation)
 ├── notebooks/ToolForge_Colab.ipynb  # 17-section end-to-end pipeline (smoke/full modes)
 ├── demo/app.py + demo/core.py   # Streamlit demo (UI thin; logic headless-tested)
-├── requirements-train.txt       # pinned training stack (verified together, see file)
+├── requirements-evaluation.txt  # Hugging Face inference dependencies (no direct PyTorch pin)
+├── requirements-train*.txt      # backend-neutral training and optional CUDA/XPU files
 ├── requirements-report.txt      # matplotlib for ablation figures
 ├── requirements-demo.txt        # streamlit for the demo
 ├── tests/                       # 457 CPU-only tests (no model downloads; torch tests skip if absent)
@@ -288,8 +289,8 @@ python scripts/benchmark_inference.py --policy hf --model-id Qwen/Qwen3-0.6B \
 
 Reports model-load time, warm-up, time-to-first-token (streaming; `null` when
 the policy cannot measure it — never substituted), per-turn and per-episode
-latency (median/p95 with n), throughput, peak GPU memory (only when CUDA is
-actually in use), token totals, and cost per 1,000 tasks **only** when you
+latency (median/p95 with n), throughput, peak accelerator memory (CUDA or XPU),
+token totals, and cost per 1,000 tasks **only** when you
 supply an hourly rate — then labeled as an estimate with its basis and
 hardware string. Policy time and CPU environment time are reported separately.
 
@@ -382,11 +383,11 @@ python scripts/export_model.py --adapter outputs/checkpoints/sft/adapter-final \
 ```
 
 - Plain `transformers.Trainer` + PEFT LoRA (r=16, α=32, all attention+MLP
-  projections) + optional 4-bit NF4 via bitsandbytes. TRL's SFT API is
-  deliberately not used (version-drift risk); TRL is reserved for GRPO.
+  projections) + optional CUDA-only 4-bit NF4 via bitsandbytes. Neither SFT nor
+  the custom verifier-backed GRPO implementation requires TRL.
 - Version shims support transformers 4.5x **and** 5.x (`torch_dtype`/`dtype`,
   `evaluation_strategy`/`eval_strategy`); `check_train_env.py` reports the
-  resolved stack and probes the TRL GRPO API shape for Phase 4.
+  resolved backend and dtype.
 - Every run writes `run_metadata.json`: settings, seeds, library versions,
   data-file fingerprints, dataset stats (incl. dropped-too-long counts),
   trainable-parameter count, final train/eval loss, resume provenance.
@@ -394,7 +395,39 @@ python scripts/export_model.py --adapter outputs/checkpoints/sft/adapter-final \
 - The full training path (load → LoRA → masked data → Trainer → checkpoint →
   resume → adapter save/reload → metadata) is tested end-to-end on a tiny
   random-weight model in CI (`tests/test_sft_integration.py`); real Qwen3 runs
-  happen on your GPU.
+  require an explicit local or cloud smoke test.
+
+### Local Intel Arc XPU profiles
+
+These are separate from the existing experiment configs. The starter profile
+uses the 0.6B model, BF16, batch size 1, gradient accumulation 8, gradient
+checkpointing, zero dataloader workers, and no 4-bit quantization. Change the
+model, sequence/token limits, rollout count, and data paths in YAML to fit the
+machine; SFT records dropped for exceeding `max_seq_len` remain reported.
+The GRPO profile preserves the default reward weights and group size.
+
+Install the matching PyTorch XPU build first, then the shared training stack.
+PEFT/Accelerate may require Torch transitively, so verify XPU availability after
+installation:
+
+```powershell
+python -m pip install -r requirements-train-xpu.txt
+python scripts/check_train_env.py
+```
+
+Provide prepared trajectory/SFT data and the task benchmark, then run:
+
+```powershell
+python scripts/train_sft.py --config configs/local-sft-xpu.yaml
+python scripts/train_grpo.py --config configs/local-grpo-xpu.yaml
+python scripts/train_grpo.py --config configs/local-grpo-xpu.yaml --resume
+python scripts/evaluate.py --config configs/local-evaluation-xpu.yaml --policy hf
+```
+
+Periodic SFT/GRPO checkpoints check available disk space before writes and
+resume from the latest complete checkpoint. Benchmark reports include XPU
+allocated/reserved and peak memory when the installed PyTorch backend exposes
+those counters.
 
 ### Reward function (groundwork for Phase 4 GRPO)
 
@@ -415,7 +448,7 @@ can never accumulate reward).
 
 ### Implementation decision (evidence-based, per spec §9)
 
-TRL's `GRPOTrainer` (probed on the pinned trl==1.16.0) dispatches tools through
+TRL's `GRPOTrainer` dispatches tools through
 **OpenAI-style native `tool_calls`** parsed by the chat-template harness
 (`_tool_call_loop` → `name(**arguments)` on stateless functions). ToolForge's
 grammar is a single JSON action object inside message *content*
@@ -464,7 +497,7 @@ SFT, and evaluation. **Therefore GRPO is implemented directly**
 ### Commands
 
 ```bash
-python scripts/check_train_env.py                  # includes the TRL GRPO API probe
+python scripts/check_train_env.py                  # backend, precision, and API probes
 python scripts/train_grpo.py --config configs/grpo.yaml --smoke \
     --adapter-id outputs/checkpoints/sft/adapter-final --compact-catalog
 python scripts/train_grpo.py --config configs/grpo.yaml \
@@ -605,12 +638,15 @@ it is fully implemented and CPU-tested; it awaits your GPU sessions
 ```bash
 python -m pip install -e ".[dev]"   # tests (CPU-only)
 python -m pip install -e ".[hf]"    # model-backed evaluation/inference
-python -m pip install -e ".[mcp]"   # optional MCP adapter
+python -m pip install -e ".[hf,training]"  # SFT/GRPO + model-backed inference
+python -m pip install -e ".[mcp]"         # optional MCP adapter
 ```
 
-`[hf]` carries lower bounds only (Qwen3 needs transformers>=4.51.0); exact
-mutually-compatible pins are finalized in Phase 3 against the real Colab T4
-stack rather than guessed here.
+Qwen3 needs `transformers>=4.51.0,<6.0`. PEFT and Accelerate may pull PyTorch
+transitively even though it is not a direct project dependency. Install the
+desired backend build first, avoid blindly upgrading dependencies, and verify
+the installed version and backend afterward. Use `requirements-train-cuda.txt`
+when optional bitsandbytes 4-bit CUDA quantization is needed (Linux only).
 
 ## Known limitations
 
@@ -634,29 +670,25 @@ stack rather than guessed here.
 
 ### Phase 2 (evaluation)
 
-- **HF policy GPU path not yet exercised on real hardware in this workspace**: the
-  transformers code path is unit-tested with injected tokenizer/generate fakes (no
-  downloads here); the first real `--policy hf` run happens on your Colab GPU. The
-  chat-template call, sampling-seed handling, and streaming TTFT use standard,
-  version-stable transformers APIs, but treat the first Colab smoke run as the
-  acceptance test and report back any mismatch.
+- **Pretrained-model inference has not been run**: the transformers code path and
+  local tiny-model XPU generation are tested without downloads. Run a small
+  `--policy hf` evaluation with a local/pre-cached model before a full evaluation.
 - **No batched generation**: episodes generate one turn at a time (simplest correct
   path for 0.6B on a T4; vLLM/batching is an optional later optimization and would be
   reported as a separate configuration).
 - **Clarification P/R** excludes tasks whose expected terminal action is `any`
   (clarify is acceptable there), so it is computed on the labeled subset only.
 - **Cost numbers** are estimates derived from measured wall time and a user-supplied
-  hourly rate; the sandbox has no GPU, so no GPU cost measurement exists yet.
+  hourly rate; no rental-GPU cost measurement exists in this workspace.
 - **MCP adapter** is verified against mcp 2.3.0 in-process; the v1 fallback path is
   present but not exercised by tests (mcp<2 is not installed here).
 
 ### Phase 3 (data & SFT)
 
-- **Real-model SFT has not run in this workspace** (no GPU here): the training path is
-  tested end-to-end on a tiny random-weight model, and serialization/masking is validated
-  against the real Qwen3 *tokenizer*; the first real QLoRA run happens on your Colab GPU
-  (`train_sft.py --smoke` first). Report back any stack mismatch — `check_train_env.py`
-  exists precisely to surface those before burning GPU time.
+- **Pretrained Qwen3 SFT has not run in this workspace**: a tiny random-weight
+  model completed a real BF16 XPU optimizer update, and serialization/masking is
+  validated against the real Qwen3 *tokenizer*. Run `train_sft.py --smoke` with
+  a locally available model before a full run.
 - **Reference-solution quality**: compiled trajectories are verifier-optimal but
   stylistically terse (final answers are formulaic). They are a *seed* set; self/teacher
   rollouts (Phase 3 collection path) are the mechanism for more natural diversity.
@@ -673,10 +705,10 @@ stack rather than guessed here.
   grammar/verifier loop (evidence in the section above and in `grpo.py`'s module
   docstring). If you prefer the TRL-native path, that is a project-wide grammar change —
   an explicit decision, not a silent one.
-- **No real-model GRPO run happened in this workspace** (no GPU): the full loop
+- **Pretrained-model GRPO has not run in this workspace**: the full loop
   (rollouts → verifier rewards → advantages → clipped updates → eval → checkpoint →
-  resume) is tested on a tiny random-weight PEFT model with deterministic scripted
-  policies. The first real run is `train_grpo.py --smoke` on your GPU.
+  resume) is tested on a tiny random-weight PEFT model, including an XPU rollout,
+  optimizer update, checkpoint, and RNG restore.
 - Rollout cost scales as `iterations × tasks × G × turns × generation`; defaults are
   sized for a T4 + 0.6B. `history.jsonl` records per-iteration seconds so you can
   project the budget after the first iterations and stop/resume freely.
