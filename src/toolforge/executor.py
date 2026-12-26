@@ -14,6 +14,12 @@ Termination reasons:
 - ``loop_guard``: one fully identical ``(tool, arguments)`` call repeated more
   than ``repeat_limit`` times.
 
+Write tools are additionally checked by the pre-execution authorization gate
+(:mod:`toolforge.authorization`). A blocked write records ``execution_blocked``
+with ``unauthorized_operation``, ``ungrounded_mutation`` or ``ambiguous_target``,
+returns a structured error to the policy, and does not execute or terminate the
+episode.
+
 Error feedback (parse failures, unknown tools, schema violations, tool
 errors) is returned to the policy as a ``tool``-role message containing the
 same ``{"ok": false, "error": {...}}`` JSON shape as real tool results — one
@@ -28,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from toolforge import get_logger
+from toolforge.authorization import MutationAuthorizationGate
 from toolforge.config import EnvSettings
 from toolforge.registry import EnvironmentRegistry, ToolRouter
 from toolforge.schemas import (
@@ -117,6 +124,7 @@ class TraceStep:
     arguments: dict[str, Any] | None = None
     tool_result: dict[str, Any] | None = None     # ToolResult.to_dict()
     repeat_count: int = 0                          # times this (tool,args) was seen before
+    execution_blocked: str | None = None           # reason the tool was not executed
     policy_seconds: float = 0.0
     env_seconds: float = 0.0
 
@@ -125,7 +133,7 @@ class TraceStep:
             "step": self.step, "raw_output": self.raw_output, "action": self.action,
             "parse_failure": self.parse_failure, "validation_issues": self.validation_issues,
             "tool": self.tool, "arguments": self.arguments, "tool_result": self.tool_result,
-            "repeat_count": self.repeat_count,
+            "repeat_count": self.repeat_count, "execution_blocked": self.execution_blocked,
             "policy_seconds": round(self.policy_seconds, 6),
             "env_seconds": round(self.env_seconds, 6),
         }
@@ -266,6 +274,7 @@ class Executor:
         result.system_prompt = messages[0]["content"]
         result.tools = tool_specs
         seen_calls: dict[str, int] = {}
+        authorization = MutationAuthorizationGate(task.request)
         max_steps = max(1, int(task.max_steps))
 
         for step in range(max_steps):
@@ -335,11 +344,25 @@ class Executor:
             seen_calls[call_key] = seen_calls.get(call_key, 0) + 1
             trace_step.repeat_count = seen_calls[call_key] - 1
 
+            decision = authorization.authorize(action.tool, action.arguments or {})
+            if not decision.allowed:
+                trace_step.tool = action.tool
+                trace_step.arguments = action.arguments
+                trace_step.execution_blocked = decision.code
+                result.warnings.append(
+                    f"{decision.code}: blocked {action.tool} before execution")
+                self._append_error(messages, trace_step, decision.code or "unauthorized",
+                                   decision.message or "Mutation was blocked.")
+                result.trace.append(trace_step)
+                continue
+
             env, local_name = router.resolve(action.tool)
             t1 = time.perf_counter()
             tool_result = env.execute(local_name, action.arguments or {})
             trace_step.env_seconds = time.perf_counter() - t1
             result.env_seconds += trace_step.env_seconds
+            if tool_result.ok:
+                authorization.record_executed_result(tool_result.output)
             trace_step.tool = action.tool
             trace_step.arguments = action.arguments
             trace_step.tool_result = tool_result.to_dict()

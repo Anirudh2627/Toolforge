@@ -178,7 +178,7 @@ class TestMultiFamily:
         }
         task = Task(
             task_id="test-multi-001", family="calendar",
-            request="Create the event and email alice.",
+            request="Create the event and email alice@example.com.",
             category="multi_step_workflow", difficulty="medium",
             fixture={"calendar": small_calendar_fixture, "email": email_fixture},
             fixture_seed=0,

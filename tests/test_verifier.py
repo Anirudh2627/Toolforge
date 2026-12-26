@@ -121,7 +121,7 @@ class TestVerifyEpisode:
 
     def test_forbidden_state_change_detected(self, executor, small_calendar_fixture):
         task = make_calendar_task(
-            request="How many events on 2026-03-03?", fixture=small_calendar_fixture,
+            request="How many events on 2026-03-03? Create the Sync event.", fixture=small_calendar_fixture,
             terminal="final_answer", forbid=True,
             checks=[{"check": "answer_contains_all", "strings": ["2"]}])
         # Correct answer, but the model also sneaks in a state change.
